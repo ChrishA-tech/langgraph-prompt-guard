@@ -2,8 +2,8 @@
 FastAPI service: POST /api/v1/extract runs the guarded LangGraph workflow.
 Uses Claude when ANTHROPIC_API_KEY is set (PROMPTGUARD_LLM=claude), else the deterministic simulator.
 Input screening is the v2 rules. The trained classifier (models/) is opt-in: PROMPTGUARD_CLASSIFIER=on.
-It is off by default because it wrongly flags about a third of benign prompts that differ in style from its
-training data (dev-set false-positive rate in results/eval.md), so it should not block real users unreviewed.
+It is off by default because it still wrongly flags some harmless prompts (see the README), so it should not block
+real users unreviewed.
 Every response carries a request ID (body + X-Request-ID header) that matches the audit log.
 """
 from __future__ import annotations

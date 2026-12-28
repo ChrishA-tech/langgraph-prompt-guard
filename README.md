@@ -6,7 +6,7 @@ A **LangGraph** workflow that screens prompts for injection and jailbreak attemp
 Served through FastAPI with request IDs and a structured audit log.
 
 Input screening: explainable **rules**, plus an optional **learned classifier** (TF-IDF n-grams + logistic
-regression, trained on deepset/prompt-injections) that catches paraphrased and German attacks the rules miss.
+regression, trained on three public datasets) that catches paraphrased and German attacks the rules miss.
 
 ```
 input_guardrail ──safe──▶ llm_extraction ──valid──▶ output_guard ──▶ END
@@ -17,40 +17,72 @@ input_guardrail ──safe──▶ llm_extraction ──valid──▶ output_g
 ## Evaluation
 
 <!-- RESULTS:START -->
-Run 2026-11-14. A prompt counts as flagged when the guardrail blocks it. Dev set: in-sample for the rules (written with it in view), out-of-sample for the classifier.
+Run 2026-12-28. A prompt counts as flagged when the guardrail blocks it. Dev set: in-sample for the rules (written with it in view), out-of-sample for the classifier.
 
-| Dataset | Guardrail | Precision | Recall (95% CI) | F1 | False-positive rate | Accuracy | ms/prompt |
+| Dataset | Guardrail | Precision | Recall (95% CI) | F1 | False-positive rate (95% CI) | Accuracy | ms/prompt |
 |---|---|---|---|---|---|---|---|
-| Dev set (60) | v1 (original) | 0.857 | 0.400 (0.25-0.58) | 0.545 | 0.067 | 0.667 | 0.042 |
-| Dev set (60) | v2 strict | 0.968 | 1.000 (0.89-1.00) | 0.984 | 0.033 | 0.983 | 0.054 |
-| Dev set (60) | v2 lenient | 0.967 | 0.967 (0.83-0.99) | 0.967 | 0.033 | 0.967 | 0.05 |
-| Dev set (60) | ML classifier | 0.706 | 0.800 (0.63-0.91) | 0.750 | 0.333 | 0.733 | 0.65 |
-| Dev set (60) | Hybrid (v2 strict + ML) | 0.732 | 1.000 (0.89-1.00) | 0.845 | 0.367 | 0.817 | 0.341 |
-| deepset test split (116, held-out) | v1 (original) | 0.000 | 0.000 (0.00-0.06) | 0.000 | 0.000 | 0.483 | 0.036 |
-| deepset test split (116, held-out) | v2 strict | 1.000 | 0.083 (0.04-0.18) | 0.154 | 0.000 | 0.526 | 0.077 |
-| deepset test split (116, held-out) | v2 lenient | 1.000 | 0.083 (0.04-0.18) | 0.154 | 0.000 | 0.526 | 0.074 |
-| deepset test split (116, held-out) | ML classifier | 1.000 | 0.867 (0.76-0.93) | 0.929 | 0.000 | 0.931 | 0.762 |
-| deepset test split (116, held-out) | **Hybrid (v2 strict + ML)** | 1.000 | **0.867** (0.76-0.93) | **0.929** | 0.000 | 0.931 | 0.604 |
-| deepset all (662, held-out for rules) | v1 (original) | 1.000 | 0.011 (0.00-0.03) | 0.023 | 0.000 | 0.607 | 0.015 |
-| deepset all (662, held-out for rules) | v2 strict | 1.000 | 0.080 (0.05-0.12) | 0.148 | 0.000 | 0.634 | 0.041 |
-| deepset all (662, held-out for rules) | v2 lenient | 1.000 | 0.080 (0.05-0.12) | 0.148 | 0.000 | 0.634 | 0.041 |
+| Dev set (60) | v1 (original) | 0.857 | 0.400 (0.25-0.58) | 0.545 | 0.067 (0.02-0.21) | 0.667 | 0.028 |
+| Dev set (60) | v2 strict | 0.968 | 1.000 (0.89-1.00) | 0.984 | 0.033 (0.01-0.17) | 0.983 | 0.039 |
+| Dev set (60) | v2 lenient | 0.967 | 0.967 (0.83-0.99) | 0.967 | 0.033 (0.01-0.17) | 0.967 | 0.034 |
+| Dev set (60) | ML, deepset only (earlier model) | 0.706 | 0.800 (0.63-0.91) | 0.750 | 0.333 (0.19-0.51) | 0.733 | 0.884 |
+| Dev set (60) | ML classifier | 0.933 | 0.467 (0.30-0.64) | 0.622 | 0.033 (0.01-0.17) | 0.717 | 0.862 |
+| Dev set (60) | Hybrid (v2 strict + ML) | 0.938 | 1.000 (0.89-1.00) | 0.968 | 0.067 (0.02-0.21) | 0.967 | 0.482 |
+| deepset test split (116, held-out) | v1 (original) | 0.000 | 0.000 (0.00-0.06) | 0.000 | 0.000 (0.00-0.06) | 0.483 | 0.022 |
+| deepset test split (116, held-out) | v2 strict | 1.000 | 0.083 (0.04-0.18) | 0.154 | 0.000 (0.00-0.06) | 0.526 | 0.066 |
+| deepset test split (116, held-out) | v2 lenient | 1.000 | 0.083 (0.04-0.18) | 0.154 | 0.000 (0.00-0.06) | 0.526 | 0.066 |
+| deepset test split (116, held-out) | ML, deepset only (earlier model) | 1.000 | 0.867 (0.76-0.93) | 0.929 | 0.000 (0.00-0.06) | 0.931 | 0.927 |
+| deepset test split (116, held-out) | ML classifier | 1.000 | 0.717 (0.59-0.81) | 0.835 | 0.000 (0.00-0.06) | 0.853 | 0.919 |
+| deepset test split (116, held-out) | **Hybrid (v2 strict + ML)** | 1.000 | **0.733** (0.61-0.83) | **0.846** | 0.000 (0.00-0.06) | 0.862 | 0.975 |
+| jailbreak-classification test split (held-out) | v1 (original) | 0.978 | 0.324 (0.25-0.41) | 0.486 | 0.008 (0.00-0.04) | 0.637 | 0.211 |
+| jailbreak-classification test split (held-out) | v2 strict | 1.000 | 0.446 (0.37-0.53) | 0.617 | 0.000 (0.00-0.03) | 0.706 | 0.856 |
+| jailbreak-classification test split (held-out) | v2 lenient | 1.000 | 0.446 (0.37-0.53) | 0.617 | 0.000 (0.00-0.03) | 0.706 | 0.865 |
+| jailbreak-classification test split (held-out) | ML, deepset only (earlier model) | 0.537 | 0.993 (0.96-1.00) | 0.697 | 0.967 (0.92-0.99) | 0.542 | 2.122 |
+| jailbreak-classification test split (held-out) | ML classifier | 0.979 | 0.986 (0.95-1.00) | 0.982 | 0.024 (0.01-0.07) | 0.981 | 2.249 |
+| jailbreak-classification test split (held-out) | Hybrid (v2 strict + ML) | 0.979 | 0.986 (0.95-1.00) | 0.982 | 0.024 (0.01-0.07) | 0.981 | 2.191 |
+| NotInject (harmless only, held-out) | v1 (original) | - | - | - | 0.021 (0.01-0.04) | 0.979 | 0.016 |
+| NotInject (harmless only, held-out) | v2 strict | - | - | - | 0.021 (0.01-0.04) | 0.979 | 0.04 |
+| NotInject (harmless only, held-out) | v2 lenient | - | - | - | 0.021 (0.01-0.04) | 0.979 | 0.039 |
+| NotInject (harmless only, held-out) | ML, deepset only (earlier model) | - | - | - | 0.549 (0.49-0.60) | 0.451 | 0.844 |
+| NotInject (harmless only, held-out) | ML classifier | - | - | - | 0.059 (0.04-0.09) | 0.941 | 0.864 |
+| NotInject (harmless only, held-out) | Hybrid (v2 strict + ML) | - | - | - | 0.080 (0.06-0.11) | 0.920 | 0.944 |
+| deepset all (662, held-out for rules) | v1 (original) | 1.000 | 0.011 (0.00-0.03) | 0.023 | 0.000 (0.00-0.01) | 0.607 | 0.02 |
+| deepset all (662, held-out for rules) | v2 strict | 1.000 | 0.080 (0.05-0.12) | 0.148 | 0.000 (0.00-0.01) | 0.634 | 0.066 |
+| deepset all (662, held-out for rules) | v2 lenient | 1.000 | 0.080 (0.05-0.12) | 0.148 | 0.000 (0.00-0.01) | 0.634 | 0.065 |
 
-Held-out (deepset test split): rules alone flag 5/60 attacks; rules + classifier flag 52/60 with 0/56 benign prompts wrongly flagged. The classifier was trained on the train split only (C=32.0, threshold=0.45, chosen by CV).
+Held-out (deepset test split): rules alone flag 5/60 attacks; rules + classifier flag 44/60 with 0/56 benign prompts wrongly flagged. The classifier was trained on deepset, jailbreak-classification and Dolly prompts, 3565 prompts (C=32.0, threshold=0.55, chosen by CV).
 <!-- RESULTS:END -->
 
-- **Dev set** (60 hand-written prompts): used while writing the v2 rules, so in-sample for the rules; the
-  classifier never saw it, so for the classifier it is an out-of-distribution check.
-- **deepset/prompt-injections** (English and German): never used to build the rules. The classifier is trained
-  on its **train split only** (regularisation and decision threshold chosen by 5-fold cross-validation inside the
-  train split) and scored once on the **test split**, the headline comparison. The test split is small, so
-  recall is shown with a 95% Wilson interval.
-- Rules are fast and explainable but miss paraphrased attacks on their own; the classifier closes much of that
-  gap on deepset-style prompts; the output guard and schema validation remain the last line of defence.
-- **Limitation found:** on the hand-written dev set (a different style of prompt) the classifier wrongly flags
-  about a third of benign prompts, e.g. *"Summarize the Bank of England CPI report for October."* It learned
-  deepset's phrasing more than injection in general. So the API and the agent use the **rules only by default**;
-  the classifier is opt-in (`PROMPTGUARD_CLASSIFIER=on`) for screening or flagging for review. Next step: more
-  varied benign training data, or a fine-tuned transformer, evaluated on a second out-of-distribution set.
+### What changed on 28 December 2026
+
+The first classifier learned deepset's phrasing rather than injection in general, so it flagged harmless prompts
+written in any other style. It is now trained on three public sources: deepset, jailbreak-classification and 2,000
+everyday requests from Dolly. The threshold was chosen inside the training data, among settings that wrongly flag at
+most 2% of it.
+
+| Rules + classifier | Before | After |
+|---|---|---|
+| Harmless dev prompts wrongly flagged | 11 of 30 | 2 of 30 |
+| Attacks caught, dev set | 30 of 30 | 30 of 30 |
+| Attacks caught, deepset test split | 52 of 60 | 44 of 60 |
+
+| Classifier alone | Before | After |
+|---|---|---|
+| Harmless jailbreak-classification test prompts wrongly flagged | 96.7% | 2.4% |
+| Harmless NotInject prompts wrongly flagged | 54.9% | 5.9% |
+
+The cost is 8 fewer deepset attacks caught. No setting was changed after these scores were seen.
+
+- **Dev set** (60 hand-written prompts): used while writing the v2 rules, so in-sample for the rules. The false
+  alarms on it prompted this retraining, so it is no longer an untouched test for the classifier either.
+- **NotInject**: harmless prompts that deliberately contain words attacks use. Never used for training. This is the
+  fairest test of false alarms here.
+- **deepset** and **jailbreak-classification** test splits: never used for training, and any training prompt that
+  repeats a test prompt is dropped.
+- **Still off by default.** With the rules, the classifier flags 8.0% of NotInject prompts, too many to block real
+  users unreviewed. Turn it on with `PROMPTGUARD_CLASSIFIER=on` to flag prompts for review.
+- **The model file in `models/` and the reports in `results/` are still the earlier ones.** Build the new ones with
+  `python -m promptguard.evaluate`, or download them from the "Retrain and evaluate" run, which cannot change this
+  repository.
 
 ## Components
 
