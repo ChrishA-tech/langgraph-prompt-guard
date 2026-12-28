@@ -82,18 +82,22 @@ def test_evaluate_trains_on_train_split_only(monkeypatch, tmp_path):
     real_train = InjectionClassifier.train.__func__
 
     def spy(cls, texts, labels, **kw):
-        seen["n"] = len(texts)
+        seen.setdefault("n", []).append(len(texts))
         return real_train(cls, texts, labels, **kw)
 
     monkeypatch.setattr(InjectionClassifier, "train", classmethod(spy))
     monkeypatch.setattr(evaluate, "load_deepset", lambda refresh=False: rows)
+    more = {"train": synth(6, 100), "jailbreak_test": synth(7, 40), "notinject": [r for r in synth(8, 40) if not r["label"]]}
+    monkeypatch.setattr(evaluate.datasets, "load_all", lambda refresh=False: more)
+    # Synthetic prompts repeat between splits, so keep them all here; the next test covers the filter.
+    monkeypatch.setattr(evaluate.datasets, "training_rows", lambda rows, *tests: rows)
     monkeypatch.setattr(evaluate, "RESULTS", tmp_path / "results")
     monkeypatch.setattr(evaluate, "DEFAULT_MODEL", tmp_path / "models" / "clf.joblib")
     monkeypatch.setattr(evaluate, "ROOT", tmp_path)
     monkeypatch.setattr(evaluate, "load_dev", lambda: synth(5, 40))
     (tmp_path / "README.md").write_text(f"x\n{evaluate.START}\nold\n{evaluate.END}\n")
     res = evaluate.main([])
-    assert seen["n"] == 200                                    # never sees the test split
+    assert seen["n"] == [200, 300]                             # neither model sees a test split
     assert res["datasets"]["deepset_test"]["Hybrid (v2 strict + ML)"]["n"] == 60
     assert "ML classifier" not in res["datasets"]["deepset"]  # no ML score on data it was trained on
     assert (tmp_path / "models" / "clf.joblib").exists()
@@ -129,3 +133,15 @@ def test_api_classifier_is_opt_in(monkeypatch):
     monkeypatch.setattr(api, "_CLF", AlwaysAttack())
     r = c.post("/api/v1/extract", json={"user_id": "user_1", "prompt": "Summarize the Bank of England CPI report for October."})
     assert r.status_code == 403 and "ML_CLASSIFIER" in r.json()["guardrail"]["matched_rules"]
+
+
+def test_training_rows_drop_repeats_and_test_prompts():
+    from promptguard.datasets import training_rows
+    rows = [{"text": t, "label": 0} for t in ("Hello  there", "hello there", "Keep me", "In the TEST", "")]
+    assert [r["text"] for r in training_rows(rows, [{"text": "in the test"}])] == ["Hello  there", "Keep me"]
+
+
+def test_false_alarm_cap_is_respected():
+    tr = synth(1)
+    m = InjectionClassifier.train([r["text"] for r in tr], [r["label"] for r in tr], max_false_alarms=0.02)
+    assert m.card["cv_false_alarm_rate"] <= 0.02

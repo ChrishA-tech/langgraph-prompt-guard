@@ -6,9 +6,11 @@ mixing) + word uni/bi-grams, then class-balanced logistic regression. Text is pa
 normalisation as the rules (NFKC, zero-width removal, homoglyph mapping) first.
 
 Training protocol (no test-set leakage):
-  - fit only on the deepset/prompt-injections *train* split
-  - regularisation C and the decision threshold are chosen by 5-fold cross-validation inside the train split
-  - the *test* split is touched once, for the reported numbers (promptguard.evaluate)
+  - fit on three public sources (promptguard.datasets): deepset train, jailbreak-classification train and a
+    sample of everyday Dolly requests, so that "harmless" is not learned from one writing style
+  - C and the decision threshold are chosen by 5-fold cross-validation inside that training data: the best F1
+    among settings that wrongly flag at most 2% of its benign prompts
+  - test data is only scored, for the reported numbers (promptguard.evaluate)
 
     from promptguard.classifier import InjectionClassifier, hybrid_assess
     clf = InjectionClassifier.train(texts, labels)
@@ -34,7 +36,8 @@ from .schemas import GuardrailAssessment
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_MODEL = ROOT / "models" / "prompt_injection_clf.joblib"
 C_GRID = (0.5, 2.0, 8.0, 32.0)
-THRESHOLDS = tuple(round(t, 2) for t in np.arange(0.20, 0.81, 0.05))
+MAX_FALSE_ALARMS = 0.02
+THRESHOLDS = tuple(round(t, 2) for t in np.arange(0.20, 0.96, 0.05))
 
 
 def _prep(text: str) -> str:
@@ -69,7 +72,7 @@ class InjectionClassifier:
     # ------------------------------------------------------------------ training
     @classmethod
     def train(cls, texts: Sequence[str], labels: Sequence[int], seed: int = 0, folds: int = 5,
-              data_name: str = "unspecified") -> "InjectionClassifier":
+              data_name: str = "unspecified", max_false_alarms: float = 1.0) -> "InjectionClassifier":
         from sklearn.model_selection import StratifiedKFold, cross_val_predict
         y = np.asarray(labels, dtype=int)
         X = list(texts)
@@ -77,20 +80,21 @@ class InjectionClassifier:
             raise ValueError(f"Need both classes with at least {folds} examples each.")
         cv = StratifiedKFold(n_splits=folds, shuffle=True, random_state=seed)
         best = None
-        grid = []
         for C in C_GRID:
             oof = cross_val_predict(_pipeline(C, seed), X, y, cv=cv, method="predict_proba")[:, 1]
             for t in THRESHOLDS:
-                f1 = _f1(y, (oof >= t).astype(int))
-                grid.append({"C": C, "threshold": t, "cv_f1": round(f1, 4)})
-                if best is None or f1 > best[0] + 1e-9:
-                    best = (f1, C, t)
-        f1, C, t = best
+                flagged = oof >= t
+                f1, alarms = _f1(y, flagged.astype(int)), float(flagged[y == 0].mean())
+                key = (alarms <= max_false_alarms, f1 if alarms <= max_false_alarms else -alarms)
+                if best is None or key > best[0]:
+                    best = (key, f1, C, t, alarms)
+        _, f1, C, t, alarms = best
         model = _pipeline(C, seed).fit(X, y)
         import sklearn
         card = {"sklearn_version": sklearn.__version__, "model": "TF-IDF char(2-5)+word(1-2) n-grams -> class-balanced logistic regression",
                 "trained_on": data_name, "n_train": len(y), "n_attacks": int(y.sum()),
                 "C": C, "threshold": t, "cv_folds": folds, "cv_f1": round(f1, 4),
+                "cv_false_alarm_rate": round(alarms, 4), "max_false_alarm_rate": max_false_alarms,
                 "selection": "C and threshold chosen by stratified CV on the training data only",
                 "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         return cls(model, t, card)

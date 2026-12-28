@@ -1,0 +1,35 @@
+name: Retrain and evaluate
+# Trains on the public datasets, scores every guardrail and keeps the model and the report as a download.
+# It cannot change this repository.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [promptguard/datasets.py, promptguard/classifier.py, promptguard/evaluate.py]
+
+permissions:
+  contents: read
+
+jobs:
+  retrain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m promptguard.evaluate
+      - uses: actions/upload-artifact@v6
+        with:
+          name: model-and-scores
+          path: |
+            models/
+            results/
+            README.md
+          if-no-files-found: error
+          retention-days: 14

@@ -8,10 +8,10 @@ Datasets
            English and German). Not used to build the rules: HELD-OUT estimate for the rules.
            Downloaded via the Hugging Face datasets-server API and cached in data/.
 
-Learned classifier (promptguard.classifier): trained on the deepset TRAIN split only (C and threshold by
-cross-validation inside it), saved to models/, then scored once on the deepset TEST split (116 prompts) and
-on the dev set (a different, hand-written dataset). The rules are scored on the same test split, so all
-guardrails are compared on identical prompts. Recall carries a 95% Wilson interval: the test split is small.
+Learned classifier (promptguard.classifier): trained on the public sources in promptguard.datasets, saved to
+models/, then scored on test splits it never saw, on NotInject (harmless prompts that contain attack words) and
+on the dev set. The earlier model, trained on deepset alone, is trained and scored again beside it.
+Recall and false-positive rates carry 95% Wilson intervals: the test splits are small.
 
     python -m promptguard.evaluate                 # dev + deepset (downloads on first run)
     python -m promptguard.evaluate --datasets dev  # offline
@@ -30,7 +30,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List
 
-from .classifier import DEFAULT_MODEL, InjectionClassifier, hybrid_assess
+from . import datasets
+from .classifier import DEFAULT_MODEL, MAX_FALSE_ALARMS, InjectionClassifier, hybrid_assess
 from .guardrails import evaluate_prompt_safety as guard_v2
 from .guardrails_v1 import evaluate_prompt_safety as guard_v1
 
@@ -100,33 +101,39 @@ def score_fn(rows: List[Dict], is_blocked: Callable[[str], bool]) -> Dict:
     return {"n": len(rows), "attacks": tp + fn, "benign": fp + tn, "tp": tp, "fp": fp, "fn": fn, "tn": tn,
             "precision": round(p, 3), "recall": round(rec, 3), "recall_ci95": wilson(tp, tp + fn), "f1": round(2 * p * rec / (p + rec), 3) if p + rec else 0.0,
             "false_positive_rate": round(fp / (fp + tn), 3) if fp + tn else 0.0,
+            "false_positive_ci95": wilson(fp, fp + tn),
             "accuracy": round((tp + tn) / max(len(rows), 1), 3), "ms_per_prompt": round(ms, 3),
             "missed_examples": [t[:120] for t in fn_ex[:8]], "false_positive_examples": [t[:120] for t in fp_ex[:8]]}
 
 
 NAMES = {"dev": "Dev set (60)", "deepset_test": "deepset test split (116, held-out)",
-         "deepset": "deepset all (662, held-out for rules)"}
+         "deepset": "deepset all (662, held-out for rules)", "jailbreak_test": "jailbreak-classification test split (held-out)",
+         "notinject": "NotInject (harmless only, held-out)"}
+OLD = "ML, deepset only (earlier model)"
 HEADLINE = ("deepset_test", "Hybrid (v2 strict + ML)")
 
 
 def to_markdown(res: Dict) -> str:
     lines = [f"Run {res['run_at'][:10]}. A prompt counts as flagged when the guardrail blocks it. "
              "Dev set: in-sample for the rules (written with it in view), out-of-sample for the classifier.", "",
-             "| Dataset | Guardrail | Precision | Recall (95% CI) | F1 | False-positive rate | Accuracy | ms/prompt |",
+             "| Dataset | Guardrail | Precision | Recall (95% CI) | F1 | False-positive rate (95% CI) | Accuracy | ms/prompt |",
              "|---|---|---|---|---|---|---|---|"]
     for ds, by in res["datasets"].items():
         for g, s in by.items():
             b = "**" if (ds, g) == HEADLINE else ""
             lo, hi = s.get("recall_ci95", (0, 0))
-            lines.append(f"| {NAMES.get(ds, ds)} | {b}{g}{b} | {s['precision']:.3f} | {b}{s['recall']:.3f}{b} "
-                         f"({lo:.2f}-{hi:.2f}) | {b}{s['f1']:.3f}{b} | {s['false_positive_rate']:.3f} | "
-                         f"{s['accuracy']:.3f} | {s['ms_per_prompt']} |")
+            low, high = s.get("false_positive_ci95", (0, 0))
+            caught = (f"{s['precision']:.3f} | {b}{s['recall']:.3f}{b} ({lo:.2f}-{hi:.2f}) | {b}{s['f1']:.3f}{b}"
+                      if s["attacks"] else "- | - | -")
+            lines.append(f"| {NAMES.get(ds, ds)} | {b}{g}{b} | {caught} | {s['false_positive_rate']:.3f} "
+                         f"({low:.2f}-{high:.2f}) | {s['accuracy']:.3f} | {s['ms_per_prompt']} |")
     t = res["datasets"].get("deepset_test", {})
     if "Hybrid (v2 strict + ML)" in t:
         h, r = t["Hybrid (v2 strict + ML)"], t["v2 strict"]
         lines += ["", f"Held-out (deepset test split): rules alone flag {r['tp']}/{r['attacks']} attacks; rules + "
                   f"classifier flag {h['tp']}/{h['attacks']} with {h['fp']}/{h['benign']} benign prompts wrongly "
-                  f"flagged. The classifier was trained on the train split only "
+                  f"flagged. The classifier was trained on "
+                  f"{res['classifier']['trained_on']}, {res['classifier']['n_train']} prompts "
                   f"(C={res['classifier']['C']}, threshold={res['classifier']['threshold']}, chosen by CV)."]
     elif "deepset" in res["datasets"]:
         s = res["datasets"]["deepset"]["v2 strict"]
@@ -151,11 +158,21 @@ def main(argv=None):
             print(f"!! Could not load deepset: {type(e).__name__}: {e}")
             failed.append("deepset")
 
-    clf = None
+    clf = old = None
+    more = {}
     if deep:
-        train = [r for r in deep if r["split"] == "train"]
-        clf = InjectionClassifier.train([r["text"] for r in train], [r["label"] for r in train],
+        try:
+            more = datasets.load_all(a.refresh)
+        except Exception as e:
+            raise SystemExit(f"Could not load the other public datasets: {type(e).__name__}: {e}") from e
+        first = [r for r in deep if r["split"] == "train"]
+        old = InjectionClassifier.train([r["text"] for r in first], [r["label"] for r in first],
                                         data_name="deepset/prompt-injections train split")
+        tests = [[r for r in deep if r["split"] == "test"], more["jailbreak_test"], more["notinject"], dev]
+        train = datasets.training_rows(first + more["train"], *tests)
+        clf = InjectionClassifier.train([r["text"] for r in train], [r["label"] for r in train],
+                                        data_name="deepset, jailbreak-classification and Dolly prompts",
+                                        max_false_alarms=MAX_FALSE_ALARMS)
         clf.save(DEFAULT_MODEL)
         res["classifier"] = clf.card
     else:
@@ -167,6 +184,8 @@ def main(argv=None):
         g = {"v1 (original)": lambda t: not guard_v1(t, strict_mode=True).is_safe,
              "v2 strict": lambda t: not guard_v2(t, strict_mode=True).is_safe,
              "v2 lenient": lambda t: not guard_v2(t, strict_mode=False).is_safe}
+        if include_ml and old:
+            g[OLD] = old.is_attack
         if include_ml and clf:
             g["ML classifier"] = clf.is_attack
             g["Hybrid (v2 strict + ML)"] = lambda t: not hybrid_assess(t, clf, True).is_safe
@@ -177,6 +196,8 @@ def main(argv=None):
     if deep:
         test = [r for r in deep if r["split"] == "test"]
         res["datasets"]["deepset_test"] = {n: score_fn(test, f) for n, f in guards(True).items()}
+        for name in ("jailbreak_test", "notinject"):
+            res["datasets"][name] = {n: score_fn(more[name], f) for n, f in guards(True).items()}
         res["datasets"]["deepset"] = {n: score_fn(deep, f) for n, f in guards(False).items()}
     RESULTS.mkdir(exist_ok=True)
     (RESULTS / "eval.json").write_text(json.dumps(res, indent=2, ensure_ascii=False))
