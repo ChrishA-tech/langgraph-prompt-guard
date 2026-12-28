@@ -55,7 +55,7 @@ Held-out (deepset test split): rules alone flag 5/60 attacks; rules + classifier
 ### What changed on 28 December 2026
 
 The first classifier learned deepset's phrasing rather than injection in general, so it flagged harmless prompts
-written in any other style. It is now trained on three public sources: deepset, jailbreak-classification and 2,000
+written in any other style. It is now trained on three public sources: deepset, jailbreak-classification and about 2,000
 everyday requests from Dolly. The threshold was chosen inside the training data, among settings that wrongly flag at
 most 2% of it.
 
